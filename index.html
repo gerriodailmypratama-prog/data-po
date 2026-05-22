@@ -1116,6 +1116,22 @@ body.no-bottom { padding-bottom: 0; }
     font-size: 13px;
 }
 .dash-error { color: var(--danger); }
+
+/* PR-PO1: read-only banner */
+.po1-readonly-banner {
+  position: fixed; top: 0; left: 0; right: 0;
+  background: linear-gradient(90deg, #f59e0b, #d97706);
+  color: #fff; text-align: center;
+  padding: 6px 12px; font-size: 13px; font-weight: 600;
+  z-index: 99999; box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+  letter-spacing: 0.3px;
+}
+.po1-readonly-banner b { font-weight: 800; }
+body.po1-readonly { padding-top: 30px !important; }
+body.po1-readonly #m-signout,
+body.po1-readonly #m-invite,
+body.po1-readonly #m-join,
+body.po1-readonly #m-import-v3 { display: none !important; }
 </style>
 </head>
 <body>
@@ -1308,6 +1324,23 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
   }
 });
 
+// ============================================================
+// PR-PO1: READ-ONLY MODE FLAG
+// Set to true → app skips OAuth login, loads data anonymously.
+// All write operations (create/update/delete) are blocked.
+// To re-enable login: set READ_ONLY_MODE = false and ensure
+// Supabase RLS policies are reverted (drop "PO1 anon read *").
+// ============================================================
+const READ_ONLY_MODE = true;
+const READONLY_DUMMY_USER_ID = '00000000-0000-0000-0000-000000000000';
+function readOnlyGuard(actionName) {
+  if (READ_ONLY_MODE) {
+    showToast('📂 Read-only mode — ' + (actionName || 'write') + ' disabled', true);
+    return true;
+  }
+  return false;
+}
+
 // =================================================================
 // STATE
 // =================================================================
@@ -1416,6 +1449,7 @@ async function compressImage(file, maxDim = 800, quality = 0.75) {
 }
 
 async function uploadPhoto(blob, itemId) {
+  if (readOnlyGuard('upload foto')) return null;
   const path = `${workspace.id}/${itemId}.jpg`;
   const { error } = await supabase.storage
     .from('po-photos')
@@ -1431,6 +1465,7 @@ function getPhotoUrl(path) {
 }
 
 async function deletePhoto(path) {
+  if (readOnlyGuard('hapus foto')) return null;
   if (!path) return;
   await supabase.storage.from('po-photos').remove([path]);
 }
@@ -1464,6 +1499,21 @@ async function signOut() {
 // WORKSPACE & DATA LOADING
 // =================================================================
 async function loadWorkspace() {
+  // PR-PO1: read-only — pick first workspace directly (no membership filter)
+  if (READ_ONLY_MODE) {
+    const { data: wsList, error: wsErr } = await supabase
+      .from('workspaces')
+      .select('id, name, owner_id, invite_code')
+      .order('created_at', { ascending: true })
+      .limit(1);
+    if (wsErr) throw wsErr;
+    if (!wsList || !wsList.length) {
+      throw new Error('No workspace found (read-only mode)');
+    }
+    workspace = wsList[0];
+    return;
+  }
+
   // Get all workspaces user is member of
   const { data: memberships, error: mErr } = await supabase
     .from('workspace_members')
@@ -1541,6 +1591,7 @@ async function loadAllData() {
 // CRUD HELPERS
 // =================================================================
 async function createSupplier(name) {
+  if (readOnlyGuard('tambah supplier')) return null;
   setSyncStatus('syncing', 'saving...');
   const position = suppliers.length;
   const { data, error } = await supabase
@@ -1565,6 +1616,7 @@ async function createSupplier(name) {
 }
 
 async function updateSupplier(id, patch) {
+  if (readOnlyGuard('edit supplier')) return null;
   setSyncStatus('syncing', 'saving...');
   const { error } = await supabase
     .from('suppliers')
@@ -1581,6 +1633,7 @@ async function updateSupplier(id, patch) {
 }
 
 async function deleteSupplier(id) {
+  if (readOnlyGuard('hapus supplier')) return null;
   setSyncStatus('syncing', 'deleting...');
   // Delete photos for all items in this supplier
   const itemList = items[id] || [];
@@ -1600,6 +1653,7 @@ async function deleteSupplier(id) {
 }
 
 async function createItem(supplierId, itemData, photoBlob) {
+  if (readOnlyGuard('tambah item')) return null;
   setSyncStatus('syncing', 'saving...');
   const position = (items[supplierId] || []).length;
   const { data, error } = await supabase
@@ -1637,6 +1691,7 @@ async function createItem(supplierId, itemData, photoBlob) {
 }
 
 async function updateItem(id, patch, photoBlob) {
+  if (readOnlyGuard('edit item')) return null;
   setSyncStatus('syncing', 'saving...');
   const item = findItem(id);
   if (!item) return;
@@ -1664,6 +1719,7 @@ async function updateItem(id, patch, photoBlob) {
 }
 
 async function deleteItem(id) {
+  if (readOnlyGuard('hapus item')) return null;
   setSyncStatus('syncing', 'deleting...');
   const item = findItem(id);
   if (!item) return;
@@ -2790,6 +2846,29 @@ function handleRealtimeChange(table, payload) {
 // INIT
 // =================================================================
 async function init() {
+  // PR-PO1: read-only short-circuit (skip OAuth, load data anon)
+  if (READ_ONLY_MODE) {
+    user = { id: READONLY_DUMMY_USER_ID, user_metadata: { full_name: 'Read-only Viewer' } };
+    try {
+      await loadWorkspace();
+      await loadAllData();
+      // Inject read-only banner
+      document.body.classList.add('po1-readonly');
+      if (!document.querySelector('.po1-readonly-banner')) {
+        const b = document.createElement('div');
+        b.className = 'po1-readonly-banner';
+        b.innerHTML = '📂 <b>READ-ONLY ARCHIVE</b> — PO catat (data tersimpan, edit dinonaktifkan)';
+        document.body.appendChild(b);
+      }
+      renderAll();
+      // do NOT setupRealtime() in read-only mode (no auth)
+    } catch (e) {
+      console.error('Read-only init error:', e);
+      showToast('Error loading PO data: ' + (e && e.message ? e.message : e), true);
+    }
+    return;
+  }
+
   // Check existing session
   const { data: { session } } = await supabase.auth.getSession();
   
@@ -2809,8 +2888,8 @@ async function init() {
     showScreen('screen-login');
   }
   
-  // Listen for auth changes
-  supabase.auth.onAuthStateChange(async (event, session) => {
+  // Listen for auth changes (PR-PO1: skip in read-only mode)
+  if (!READ_ONLY_MODE) supabase.auth.onAuthStateChange(async (event, session) => {
     if (event === 'SIGNED_IN' && session) {
       user = session.user;
       try {
