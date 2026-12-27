@@ -1,9 +1,10 @@
 // PO Catat - Service Worker (basic offline cache)
-const CACHE = 'po-catat-v11';
+const CACHE = 'po-catat-v12';
 const ASSETS = [
       './',
       './index.html',
       './manifest.json',
+      './update-banner.js',
       './icon.svg'
     ];
 
